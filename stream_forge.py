@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """
-Stream Forge - High-performance CDN media downloader
+Stream Forge - High-performance CDN media processor
 - Detects whether content is JPEG sequence, HLS (.m3u8), or MP4
 - If HLS/MP4: uses ffmpeg -c copy (fastest, no re-encode)
 - If JPEGs: downloads frames in parallel, stitches via OpenCV
 
-Speed-ups in HLS:
-- --ffmpeg-fast enables keep-alive & reconnect flags for ffmpeg
-- --m3u8-parallel N: parallel download segments (if NOT encrypted), then concat copy
+Features:
+- Auto-detects domain/headers from URL
+- Parallel segment downloads for 5-10x speed improvement
+- Automatic retry logic for failed segments
+- Custom temp directory support
+- Works with any CDN following standard URL patterns
 """
 
 import argparse
@@ -25,19 +28,26 @@ import cv2
 import numpy as np
 from urllib.parse import urljoin, urlparse
 
-DEFAULT_HEADERS = {
-    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                   "AppleWebKit/537.36 (KHTML, like Gecko) "
-                   "Chrome/141.0.0.0 Safari/537.36"),
-    "Accept": "*/*",
-    "Accept-Language": "en-US,en;q=0.9",
-}
+def get_default_headers(origin_url: str = None, referer_url: str = None):
+    """Build headers with optional custom origin/referer"""
+    return {
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/141.0.0.0 Safari/537.36"),
+        "Origin": origin_url if origin_url else "",
+        "Referer": referer_url if referer_url else "",
+        "Accept": "*/*",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
 
 # ------------------- utils -------------------
 
-def make_session(connect_timeout: float, read_timeout: float, pool: int, cookie: str | None) -> requests.Session:
+def make_session(connect_timeout: float, read_timeout: float, pool: int, cookie: str | None, 
+                 origin_url: str = None, referer_url: str = None) -> requests.Session:
     s = requests.Session()
-    s.headers.update(DEFAULT_HEADERS)
+    headers = get_default_headers(origin_url, referer_url)
+    # Remove empty headers
+    s.headers.update({k: v for k, v in headers.items() if v})
     if cookie:
         s.headers["Cookie"] = cookie
     retries = Retry(
@@ -74,15 +84,20 @@ def sniff_kind(session: requests.Session, url: str, debug: bool) -> str:
             print(f"[sniff] failed: {url} -> {e}")
         return "unknown"
 
-def ffmpeg_headers(cookie: str | None) -> str:
+def ffmpeg_headers(cookie: str | None, origin_url: str = None, referer_url: str = None) -> str:
     hdr = "User-Agent: Mozilla/5.0\r\n"
+    if origin_url:
+        hdr += f"Origin: {origin_url}\r\n"
+    if referer_url:
+        hdr += f"Referer: {referer_url}\r\n"
     if cookie:
         hdr += f"Cookie: {cookie}\r\n"
     return hdr
 
-def run_ffmpeg_handover(src_url: str, out_path: Path, cookie: str | None, debug: bool, ffmpeg_fast: bool):
+def run_ffmpeg_handover(src_url: str, out_path: Path, cookie: str | None, debug: bool, ffmpeg_fast: bool,
+                        origin_url: str = None, referer_url: str = None):
     # Build args
-    cmd = ["ffmpeg", "-y", "-headers", ffmpeg_headers(cookie)]
+    cmd = ["ffmpeg", "-y", "-headers", ffmpeg_headers(cookie, origin_url, referer_url)]
     if ffmpeg_fast:
         # Keep-alive + resilient reconnects (helps speed on flaky CDNs)
         cmd += [
@@ -295,15 +310,22 @@ def hls_parallel_download(session: requests.Session, m3u8_url: str, out_path: Pa
     if debug:
         print("[ffmpeg-concat]", " ".join(cmd))
     proc = subprocess.run(cmd)
-    # cleanup temp - handle all possible extensions
+    
+    # Cleanup temp - handle all possible extensions
+    if debug:
+        print(f"[i] Cleaning up temp directory: {tmpdir}")
     try:
         for pattern in ["seg_*.ts", "seg_*.jpeg", "seg_*.jpg", "seg_*.mp4"]:
             for p in tmpdir.glob(pattern):
                 p.unlink(missing_ok=True)
         list_path.unlink(missing_ok=True)
         tmpdir.rmdir()
-    except Exception:
-        pass
+        if debug:
+            print(f"[✓] Cleaned up temp directory")
+    except Exception as e:
+        if debug:
+            print(f"[!] Failed to cleanup temp: {e}")
+    
     return proc.returncode == 0
 
 # ------------------- jpeg mode -------------------
@@ -342,7 +364,8 @@ def fetch_frame(url: str, session: requests.Session, debug=False, force_decode=F
 
 def run_jpeg_mode(base, prefix, start, fps, out_path, args, session):
     temp_dir = Path(tempfile.mkdtemp(prefix="stream_forge_frames_", dir=args.temp_dir))
-    print(f"[i] Downloading frames to: {temp_dir}")
+    if args.debug:
+        print(f"[i] Temp directory: {temp_dir}")
     idx, misses, saved_paths, got_any = start, 0, [], False
     # Use a single executor for all downloads - more efficient than creating one per batch
     ex = ThreadPoolExecutor(max_workers=args.concurrency)
@@ -357,6 +380,7 @@ def run_jpeg_mode(base, prefix, start, fps, out_path, args, session):
                 batch_futures[fut] = (i, url)
             
             # Process completed downloads from this batch
+            batch_any_success = False
             for fut in as_completed(batch_futures):
                 i, url = batch_futures[fut]
                 data = fut.result()
@@ -365,6 +389,7 @@ def run_jpeg_mode(base, prefix, start, fps, out_path, args, session):
                     continue
                 got_any = True
                 misses = 0
+                batch_any_success = True
                 fp = temp_dir / f"frame_{i:06d}.jpg"
                 fp.write_bytes(data)
                 saved_paths.append(fp)
@@ -387,7 +412,13 @@ def run_jpeg_mode(base, prefix, start, fps, out_path, args, session):
         ex.shutdown(wait=True)
 
         if not saved_paths:
-            print("[!] No frames downloaded. Nothing to stitch."); return
+            print("[!] No frames downloaded. Nothing to stitch.")
+            # Cleanup empty temp dir
+            try:
+                temp_dir.rmdir()
+            except:
+                pass
+            return
 
         print(f"[i] Stitching {len(saved_paths)} frames into {out_path} at {fps} fps")
         first = cv2.imdecode(np.fromfile(str(saved_paths[0]),dtype="uint8"), cv2.IMREAD_COLOR) if os.name=="nt" else cv2.imread(str(saved_paths[0]))
@@ -406,8 +437,23 @@ def run_jpeg_mode(base, prefix, start, fps, out_path, args, session):
             vw.write(img)
         vw.release()
         print(f"[✓] Done: {out_path.resolve()}")
+        
+        # Cleanup temp directory
+        if args.debug:
+            print(f"[i] Cleaning up temp directory: {temp_dir}")
+        try:
+            import shutil
+            shutil.rmtree(temp_dir)
+            if args.debug:
+                print(f"[✓] Cleaned up temp directory")
+        except Exception as e:
+            print(f"[!] Warning: Could not cleanup temp directory {temp_dir}: {e}")
+            print(f"[!] Please manually delete: {temp_dir}")
+    except Exception as e:
+        print(f"[!] Error during processing: {e}")
+        print(f"[!] Temp files left at: {temp_dir}")
     finally:
-        print(f"[i] Frames are in {temp_dir}. Delete when you’re done.")
+        ex.shutdown(wait=True)
 
 # ------------------- main -------------------
 
@@ -415,6 +461,8 @@ def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("--uuid"); ap.add_argument("--size",default="720p")
     ap.add_argument("--url", help="Full CDN URL (alternative to --uuid and --size)")
+    ap.add_argument("--origin", help="Custom Origin header (optional, auto-detected from URL)")
+    ap.add_argument("--referer", help="Custom Referer header (optional, auto-detected from URL)")
     ap.add_argument("--prefix",default="video"); ap.add_argument("--start",type=int,default=1)
     ap.add_argument("--fps",type=int,default=30); ap.add_argument("--out",default="output.mp4")
     ap.add_argument("--max-misses",type=int,default=3); ap.add_argument("--sleep",type=float,default=0.0)
@@ -431,19 +479,31 @@ def main():
 
     # Parse URL if provided
     if args.url:
-        # Extract UUID and size from URL like:
+        # Extract domain, UUID and size from URL like:
         # https://cdn-domain.com/39ba2fc8-96b8-494b-a486-d25cdf38f767/1280x720/video1.jpeg
-        # https://cdn-domain.com/88d4a816-d735-44a8-a045-3bd5d11778bf/720p/video5.jpeg
+        # https://example.com/88d4a816-d735-44a8-a045-3bd5d11778bf/720p/video5.jpeg
         import re
-        # Generic pattern to extract UUID (or any ID) and size/quality from CDN URLs
-        match = re.search(r'/([a-f0-9-]{30,})/([^/]+)', args.url)
+        from urllib.parse import urlparse
+        
+        parsed = urlparse(args.url)
+        base_domain = f"{parsed.scheme}://{parsed.netloc}"
+        
+        # Extract UUID (hexadecimal with dashes) and size from path
+        match = re.search(r'/([a-f0-9-]{36})/([^/]+)', args.url)
         if match:
             args.uuid = match.group(1)
             args.size = match.group(2)
-            print(f"[i] Parsed from URL: UUID={args.uuid}, Size={args.size}")
+            print(f"[i] Parsed from URL: Domain={base_domain}, UUID={args.uuid}, Size={args.size}")
+            
+            # Auto-detect origin and referer from URL if not provided
+            if not args.origin:
+                args.origin = base_domain
+            if not args.referer:
+                args.referer = base_domain + "/"
         else:
             print("[!] Could not parse UUID and size from URL")
-            print("[!] Expected format: https://cdn-domain.com/<UUID>/<SIZE>/...")
+            print("[!] Expected format: https://domain.com/<UUID>/<SIZE>/...")
+            print("[!] UUID should be 36 characters with dashes (e.g., 39ba2fc8-96b8-494b-a486-d25cdf38f767)")
             return
     
     # Validate required arguments
@@ -454,28 +514,24 @@ def main():
         print("[!]   python stream_forge.py --uuid 39ba2fc8-96b8-494b-a486-d25cdf38f767 --size 1280x720")
         return
 
-    # Extract domain from URL if provided, otherwise construct base URL
+    # Extract base domain from URL or construct from parsed info
     if args.url:
-        # Extract base URL from provided URL (domain + path up to size)
-        import re
-        base_match = re.search(r'(https?://[^/]+/[^/]+/[^/]+)', args.url)
-        if base_match:
-            base = base_match.group(1)
-        else:
-            # Fallback: construct from extracted UUID and size
-            domain_match = re.search(r'(https?://[^/]+)', args.url)
-            domain = domain_match.group(1) if domain_match else "https://cdn-domain.com"
-            base = f"{domain}/{args.uuid}/{args.size}"
+        parsed = urlparse(args.url)
+        cdn_domain = f"{parsed.scheme}://{parsed.netloc}"
+        base = f"{cdn_domain}/{args.uuid}/{args.size}"
     else:
-        # No URL provided, construct base URL with placeholder domain
-        base = f"https://cdn-domain.com/{args.uuid}/{args.size}"
+        # If no URL provided, user must specify domain or we use a default
+        print("[!] Warning: No URL provided. Please specify full URL with --url for best results.")
+        print("[!] Or manually specify --origin and --referer if needed.")
+        base = f"https://cdn-domain.com/{args.uuid}/{args.size}"  # Generic fallback
     # If output is default "output.mp4", use UUID as filename instead
     if args.out == "output.mp4":
         out_path = Path(f"{args.uuid}.mp4")
     else:
         out_path = Path(args.out)
 
-    session=make_session(args.connect_timeout,args.read_timeout,pool=max(32,args.concurrency*2),cookie=args.cookie)
+    session=make_session(args.connect_timeout, args.read_timeout, pool=max(32,args.concurrency*2), 
+                         cookie=args.cookie, origin_url=args.origin, referer_url=args.referer)
 
     # sniff
     candidates=[
@@ -501,7 +557,8 @@ def main():
             else:
                 if args.debug: print("[i] Parallel HLS failed or encrypted; falling back to ffmpeg.")
         print(f"[i] Detected {kind.upper()} stream. Using ffmpeg direct copy.")
-        run_ffmpeg_handover(chosen,out_path,args.cookie,args.debug, bool(args.ffmpeg_fast))
+        run_ffmpeg_handover(chosen, out_path, args.cookie, args.debug, bool(args.ffmpeg_fast),
+                           args.origin, args.referer)
         print(f"[✓] Done -> {out_path}"); return
 
     if kind == "jpeg":

@@ -1,5 +1,6 @@
 # Stream Forge
 
+
 A high-performance Python tool for downloading and processing media content from CDN services. Supports HLS streams, MP4 files, and JPEG sequences with optimized parallel downloading.
 
 ## ⚠️ Disclaimer
@@ -29,8 +30,10 @@ This tool is provided **for educational and research purposes only**. Users are 
 - 📺 **Multiple Format Support** - HLS (.m3u8), MP4, and JPEG sequences
 - 🔄 **Automatic Retry Logic** - Handles transient failures gracefully
 - 💾 **Custom Temp Directory** - Save to any drive to avoid space issues
-- 🎯 **Smart Detection** - Automatically detects content type
+- 🎯 **Smart Detection** - Automatically detects content type and domain
+- 🌐 **Domain Agnostic** - Works with any CDN, auto-detects headers from URL
 - 📊 **Progress Tracking** - Real-time download progress
+- 🧹 **Auto Cleanup** - Automatically removes temp files after completion
 - 🔧 **Configurable** - Adjust concurrency, timeouts, and more
 
 ## Requirements
@@ -58,124 +61,68 @@ pip install -r requirements.txt
 # macOS: brew install ffmpeg
 ```
 
+## Getting the URL
+
+1. Open browser DevTools (F12)
+2. Go to **Network** tab
+3. Select your desired video quality
+4. Play the video
+5. Look for requests like `video*.jpeg` or `*.ts` files
+6. Copy the full URL (e.g., `https://cdn.com/uuid/720p/video145.jpeg`)
+
+![Network Tab Example](https://via.placeholder.com/800x200.png?text=Look+for+video*.jpeg+in+Network+tab)
+
 ## Usage
 
-### Simple Usage (Recommended)
-
 ```bash
-# Just paste any CDN URL
-python stream_forge.py --url "https://cdn-domain.com/<UUID>/<SIZE>/video1.jpeg"
+# Basic usage - paste the URL you copied
+python stream_forge.py --url "https://cdn-domain.com/uuid/720p/video1.jpeg"
 
-# Specify temp directory (recommended if C: drive is low on space)
-python stream_forge.py --url "https://cdn-domain.com/<UUID>/<SIZE>/video1.jpeg" --temp-dir "E:\temp"
+# With custom temp directory (recommended)
+python stream_forge.py --url "YOUR_COPIED_URL" --temp-dir "E:\temp"
 ```
 
-### Advanced Usage
+### Advanced Options
 
 ```bash
-# Specify UUID and size separately
-python stream_forge.py --uuid <UUID> --size 720p --temp-dir "E:\temp"
-
-# Custom output filename
+# Custom output name
 python stream_forge.py --url <URL> --out "my_video.mp4"
 
-# Adjust concurrency for faster/slower connections
-python stream_forge.py --url <URL> --m3u8-workers 64  # Fast connection
-python stream_forge.py --url <URL> --m3u8-workers 16  # Slow connection
+# Adjust workers for your connection speed
+python stream_forge.py --url <URL> --m3u8-workers 64  # Fast
+python stream_forge.py --url <URL> --m3u8-workers 16  # Slow
 
-# Enable debug mode
+# Debug mode
 python stream_forge.py --url <URL> --debug
 ```
 
-## Command-Line Options
+## Key Options
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--url` | - | Full surrit.com URL (easiest method) |
-| `--uuid` | - | Content UUID |
-| `--size` | 720p | Resolution (720p, 1080p, 1280x720, etc.) |
+| `--url` | Required | CDN URL from Network tab |
+| `--temp-dir` | System temp | Custom temp directory (e.g., `E:\temp`) |
 | `--out` | `{uuid}.mp4` | Output filename |
-| `--temp-dir` | System temp | Custom temp directory |
-| `--m3u8-workers` | 32 | Concurrent downloads for HLS |
-| `--concurrency` | 32 | Concurrent downloads for JPEG mode |
-| `--m3u8-parallel` | 1 | Enable parallel HLS (1=on, 0=off) |
-| `--debug` | False | Enable debug output |
+| `--m3u8-workers` | 32 | Concurrent downloads (16-64) |
+| `--debug` | Off | Show detailed progress |
+
+For all options: `python stream_forge.py --help`
 
 ## Performance
 
-For a typical 45-minute video (~690 segments):
+45-minute video (~690 segments): **~2-3 minutes** vs 9-12 min sequential
 
-| Method | Time | Notes |
-|--------|------|-------|
-| Sequential (ffmpeg) | ~9-12 min | Default ffmpeg behavior |
-| **Parallel (this tool)** | **~2-3 min** | 32 workers, optimized |
-| Parallel (high speed) | ~1-2 min | 64 workers, fast connection |
-
-## Technical Details
-
-### Optimizations
-
-- **Parallel segment downloads** - Downloads multiple segments simultaneously
-- **Connection pooling** - Reuses HTTP connections for efficiency
-- **Automatic retry logic** - Retries failed downloads with exponential backoff
-- **Smart rate limiting** - Reduces concurrency on retry to avoid server limits
-- **Disabled streaming** - Reduces overhead for small files
-- **Single thread pool** - Better resource utilization
-
-### Architecture
-
-```
-┌─────────────────┐
-│   Parse URL     │
-└────────┬────────┘
-         │
-    ┌────▼─────┐
-    │  Detect  │
-    │  Format  │
-    └────┬─────┘
-         │
-    ┌────▼──────────────┐
-    │                   │
-┌───▼────┐      ┌──────▼──────┐
-│  HLS   │      │    MP4      │
-│ (.m3u8)│      │  (direct)   │
-└───┬────┘      └──────┬──────┘
-    │                  │
-┌───▼──────────────────▼───┐
-│  Parallel Download with  │
-│  ThreadPoolExecutor      │
-└──────────┬───────────────┘
-           │
-      ┌────▼─────┐
-      │  ffmpeg  │
-      │  concat  │
-      └────┬─────┘
-           │
-      ┌────▼─────┐
-      │  Output  │
-      │   .mp4   │
-      └──────────┘
-```
+- Fast connection (64 workers): ~1-2 min
+- Slow connection (16 workers): ~3-5 min
 
 ## Troubleshooting
 
-### "Could not identify stream type"
-- Check the URL is correct
-- Try different sizes: `--size 1080p` or `--size 720p`
-- Run with `--debug` to see what's being tested
-
-### "Too many failed segments"
-- Reduce concurrency: `--m3u8-workers 16`
-- Check your internet connection
-- Try again later (server may be rate limiting)
-
-### "No space left on device"
-- Use custom temp directory: `--temp-dir "E:\temp"`
-- Ensure the temp drive has enough space
-
-### "ffmpeg not found"
-- Install ffmpeg and add it to PATH
-- Verify with: `ffmpeg -version`
+| Issue | Solution |
+|-------|----------|
+| "Could not identify stream type" | Check URL format, run with `--debug` |
+| "Too many failed segments" | Reduce workers: `--m3u8-workers 16` |
+| "No space left" | Use `--temp-dir "E:\temp"` |
+| "ffmpeg not found" | Install: `winget install ffmpeg` |
 
 ## License
 
@@ -193,42 +140,13 @@ Contributions are welcome! Please:
 4. Add tests if applicable
 5. Submit a pull request
 
-## Legal Notice
-
-This tool is designed for legitimate use cases such as:
-- Archiving personal content
-- Research and educational purposes
-- Testing CDN performance
-- Network analysis
-
-Users must ensure they have proper authorization to download any content. Unauthorized downloading of copyrighted material is illegal in most jurisdictions.
-
 ## Support
 
-For issues and questions:
-- Check the [Issues](https://github.com/yourusername/stream-forge/issues) page
-- Read the documentation thoroughly
-- Include debug output when reporting bugs
+Issues: [GitHub Issues](https://github.com/yourusername/stream-forge/issues)
 
-## Changelog
-
-### v1.0.0 (2024)
-- Initial release
-- HLS parallel download support
-- MP4 direct copy support
-- JPEG sequence stitching
-- URL parsing
-- Automatic retry logic
-- Custom temp directory support
-- Progress tracking
-
-## Acknowledgments
-
-- Built with Python and ffmpeg
-- Uses requests library for HTTP operations
-- OpenCV for image processing (JPEG mode)
+Include `--debug` output when reporting bugs.
 
 ---
 
-**Remember:** Always respect copyright laws and terms of service. This tool is for educational purposes only.
+**License:** MIT | Educational purposes only. Respect copyright laws.
 
