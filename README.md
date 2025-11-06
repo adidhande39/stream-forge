@@ -1,6 +1,6 @@
-# Surrit Media Downloader
+# Stream Forge
 
-A high-performance Python tool for downloading and processing media content from surrit.com CDN. Supports HLS streams, MP4 files, and JPEG sequences with optimized parallel downloading.
+A high-performance Python tool for downloading and processing media content from CDN services. Supports HLS streams, MP4 files, and JPEG sequences with optimized parallel downloading.
 
 ## ⚠️ Disclaimer
 
@@ -46,8 +46,8 @@ This tool is provided **for educational and research purposes only**. Users are 
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/surrit-downloader.git
-cd surrit-downloader
+git clone https://github.com/yourusername/stream-forge.git
+cd stream-forge
 
 # Install dependencies
 pip install -r requirements.txt
@@ -63,28 +63,28 @@ pip install -r requirements.txt
 ### Simple Usage (Recommended)
 
 ```bash
-# Just paste any surrit.com URL
-python surrit_downloader.py --url "https://surrit.com/<UUID>/<SIZE>/video1.jpeg"
+# Just paste any CDN URL
+python stream_forge.py --url "https://cdn-domain.com/<UUID>/<SIZE>/video1.jpeg"
 
 # Specify temp directory (recommended if C: drive is low on space)
-python surrit_downloader.py --url "https://surrit.com/<UUID>/<SIZE>/video1.jpeg" --temp-dir "E:\temp"
+python stream_forge.py --url "https://cdn-domain.com/<UUID>/<SIZE>/video1.jpeg" --temp-dir "E:\temp"
 ```
 
 ### Advanced Usage
 
 ```bash
 # Specify UUID and size separately
-python surrit_downloader.py --uuid <UUID> --size 720p --temp-dir "E:\temp"
+python stream_forge.py --uuid <UUID> --size 720p --temp-dir "E:\temp"
 
 # Custom output filename
-python surrit_downloader.py --url <URL> --out "my_video.mp4"
+python stream_forge.py --url <URL> --out "my_video.mp4"
 
 # Adjust concurrency for faster/slower connections
-python surrit_downloader.py --url <URL> --m3u8-workers 64  # Fast connection
-python surrit_downloader.py --url <URL> --m3u8-workers 16  # Slow connection
+python stream_forge.py --url <URL> --m3u8-workers 64  # Fast connection
+python stream_forge.py --url <URL> --m3u8-workers 16  # Slow connection
 
 # Enable debug mode
-python surrit_downloader.py --url <URL> --debug
+python stream_forge.py --url <URL> --debug
 ```
 
 ## Command-Line Options
@@ -206,7 +206,7 @@ Users must ensure they have proper authorization to download any content. Unauth
 ## Support
 
 For issues and questions:
-- Check the [Issues](https://github.com/yourusername/surrit-downloader/issues) page
+- Check the [Issues](https://github.com/yourusername/stream-forge/issues) page
 - Read the documentation thoroughly
 - Include debug output when reporting bugs
 

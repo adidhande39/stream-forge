@@ -1,4 +1,4 @@
-# Contributing to Surrit Downloader
+# Contributing to Stream Forge
 
 Thank you for your interest in contributing! Please read these guidelines carefully.
 
