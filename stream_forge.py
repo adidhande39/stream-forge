@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-surrit.com downloader:
+Stream Forge - High-performance CDN media downloader
 - Detects whether content is JPEG sequence, HLS (.m3u8), or MP4
 - If HLS/MP4: uses ffmpeg -c copy (fastest, no re-encode)
 - If JPEGs: downloads frames in parallel, stitches via OpenCV
@@ -29,8 +29,6 @@ DEFAULT_HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                    "AppleWebKit/537.36 (KHTML, like Gecko) "
                    "Chrome/141.0.0.0 Safari/537.36"),
-    "Origin": "https://missav.ws",
-    "Referer": "https://missav.ws/",
     "Accept": "*/*",
     "Accept-Language": "en-US,en;q=0.9",
 }
@@ -77,11 +75,7 @@ def sniff_kind(session: requests.Session, url: str, debug: bool) -> str:
         return "unknown"
 
 def ffmpeg_headers(cookie: str | None) -> str:
-    hdr = (
-        "User-Agent: Mozilla/5.0\r\n"
-        "Origin: https://missav.ws\r\n"
-        "Referer: https://missav.ws/\r\n"
-    )
+    hdr = "User-Agent: Mozilla/5.0\r\n"
     if cookie:
         hdr += f"Cookie: {cookie}\r\n"
     return hdr
@@ -211,7 +205,7 @@ def hls_parallel_download(session: requests.Session, m3u8_url: str, out_path: Pa
         if debug: print("[hls] no segments found in media playlist")
         return False
 
-    tmpdir = Path(tempfile.mkdtemp(prefix="surrit_hls_", dir=temp_dir))
+    tmpdir = Path(tempfile.mkdtemp(prefix="stream_forge_hls_", dir=temp_dir))
     if debug: print(f"[hls] tmp: {tmpdir}")
     print(f"[i] Downloading {len(segs)} segments with {concurrency} workers...")
     
@@ -347,7 +341,7 @@ def fetch_frame(url: str, session: requests.Session, debug=False, force_decode=F
     return None
 
 def run_jpeg_mode(base, prefix, start, fps, out_path, args, session):
-    temp_dir = Path(tempfile.mkdtemp(prefix="surrit_frames_", dir=args.temp_dir))
+    temp_dir = Path(tempfile.mkdtemp(prefix="stream_forge_frames_", dir=args.temp_dir))
     print(f"[i] Downloading frames to: {temp_dir}")
     idx, misses, saved_paths, got_any = start, 0, [], False
     # Use a single executor for all downloads - more efficient than creating one per batch
@@ -363,7 +357,6 @@ def run_jpeg_mode(base, prefix, start, fps, out_path, args, session):
                 batch_futures[fut] = (i, url)
             
             # Process completed downloads from this batch
-            batch_any_success = False
             for fut in as_completed(batch_futures):
                 i, url = batch_futures[fut]
                 data = fut.result()
@@ -372,7 +365,6 @@ def run_jpeg_mode(base, prefix, start, fps, out_path, args, session):
                     continue
                 got_any = True
                 misses = 0
-                batch_any_success = True
                 fp = temp_dir / f"frame_{i:06d}.jpg"
                 fp.write_bytes(data)
                 saved_paths.append(fp)
@@ -422,7 +414,7 @@ def run_jpeg_mode(base, prefix, start, fps, out_path, args, session):
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("--uuid"); ap.add_argument("--size",default="720p")
-    ap.add_argument("--url", help="Full surrit.com URL (alternative to --uuid and --size)")
+    ap.add_argument("--url", help="Full CDN URL (alternative to --uuid and --size)")
     ap.add_argument("--prefix",default="video"); ap.add_argument("--start",type=int,default=1)
     ap.add_argument("--fps",type=int,default=30); ap.add_argument("--out",default="output.mp4")
     ap.add_argument("--max-misses",type=int,default=3); ap.add_argument("--sleep",type=float,default=0.0)
@@ -440,28 +432,43 @@ def main():
     # Parse URL if provided
     if args.url:
         # Extract UUID and size from URL like:
-        # https://surrit.com/39ba2fc8-96b8-494b-a486-d25cdf38f767/1280x720/video1.jpeg
-        # https://surrit.com/88d4a816-d735-44a8-a045-3bd5d11778bf/720p/video5.jpeg
+        # https://cdn-domain.com/39ba2fc8-96b8-494b-a486-d25cdf38f767/1280x720/video1.jpeg
+        # https://cdn-domain.com/88d4a816-d735-44a8-a045-3bd5d11778bf/720p/video5.jpeg
         import re
-        match = re.search(r'surrit\.com/([a-f0-9-]+)/([^/]+)', args.url)
+        # Generic pattern to extract UUID (or any ID) and size/quality from CDN URLs
+        match = re.search(r'/([a-f0-9-]{30,})/([^/]+)', args.url)
         if match:
             args.uuid = match.group(1)
             args.size = match.group(2)
             print(f"[i] Parsed from URL: UUID={args.uuid}, Size={args.size}")
         else:
             print("[!] Could not parse UUID and size from URL")
-            print("[!] Expected format: https://surrit.com/<UUID>/<SIZE>/...")
+            print("[!] Expected format: https://cdn-domain.com/<UUID>/<SIZE>/...")
             return
     
     # Validate required arguments
     if not args.uuid:
         print("[!] Error: Either --url or --uuid is required")
         print("[!] Examples:")
-        print("[!]   python stitch_surrit_jpegs.py --url https://surrit.com/39ba2fc8-96b8-494b-a486-d25cdf38f767/1280x720/video1.jpeg")
-        print("[!]   python stitch_surrit_jpegs.py --uuid 39ba2fc8-96b8-494b-a486-d25cdf38f767 --size 1280x720")
+        print("[!]   python stream_forge.py --url https://cdn-domain.com/39ba2fc8-96b8-494b-a486-d25cdf38f767/1280x720/video1.jpeg")
+        print("[!]   python stream_forge.py --uuid 39ba2fc8-96b8-494b-a486-d25cdf38f767 --size 1280x720")
         return
 
-    base=f"https://surrit.com/{args.uuid}/{args.size}"
+    # Extract domain from URL if provided, otherwise construct base URL
+    if args.url:
+        # Extract base URL from provided URL (domain + path up to size)
+        import re
+        base_match = re.search(r'(https?://[^/]+/[^/]+/[^/]+)', args.url)
+        if base_match:
+            base = base_match.group(1)
+        else:
+            # Fallback: construct from extracted UUID and size
+            domain_match = re.search(r'(https?://[^/]+)', args.url)
+            domain = domain_match.group(1) if domain_match else "https://cdn-domain.com"
+            base = f"{domain}/{args.uuid}/{args.size}"
+    else:
+        # No URL provided, construct base URL with placeholder domain
+        base = f"https://cdn-domain.com/{args.uuid}/{args.size}"
     # If output is default "output.mp4", use UUID as filename instead
     if args.out == "output.mp4":
         out_path = Path(f"{args.uuid}.mp4")
